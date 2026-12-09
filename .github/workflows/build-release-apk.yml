@@ -1,0 +1,183 @@
+name: Build & Publish Debug APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release-apk:
+    name: Build Genuine Debug APK & Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK & Accept Licenses
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK Licenses
+        shell: bash
+        run: |
+          rm -f local.properties
+          mkdir -p "$ANDROID_HOME/licenses"
+          SDKMANAGER=$(command -v sdkmanager || find "$ANDROID_HOME/cmdline-tools" -name "sdkmanager" -type f 2>/dev/null | head -n 1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare Signing Keystore, Wrapper & Env
+        shell: bash
+        run: |
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+          fi
+
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+              echo "Decoded debug.keystore from debug.keystore.base64"
+            else
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+              echo "Generated debug.keystore"
+            fi
+          fi
+
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+            echo "Copied .env.example to .env for Gradle build"
+          fi
+
+      - name: Build Debug APK
+        shell: bash
+        run: |
+          if [ -f gradlew ]; then
+            ./gradlew assembleDebug --no-daemon --stacktrace
+          else
+            gradle assembleDebug --no-daemon --stacktrace
+          fi
+
+      - name: Prepare APK Asset & Extract Metadata
+        id: apk_meta
+        shell: bash
+        run: |
+          APK_PATH=$(find . -path "*/build/outputs/apk/debug/*.apk" ! -name "*-unaligned.apk" -type f | head -n 1)
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "::error::No debug APK found under */build/outputs/apk/debug/*.apk"
+            exit 1
+          fi
+
+          mkdir -p release-assets
+          cp "$APK_PATH" release-assets/app-debug.apk
+
+          APK_BYTES=$(wc -c < release-assets/app-debug.apk | tr -d ' ')
+          APK_HUMAN=$(ls -lh release-assets/app-debug.apk | awk '{print $5}')
+          APK_SHA256=$(sha256sum release-assets/app-debug.apk | awk '{print $1}')
+
+          APP_LABEL="Android App"
+          APP_ID="unknown"
+          VERSION_NAME="1.0"
+          VERSION_CODE="1"
+
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name "aapt2" -type f 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$AAPT2" ]; then
+            BADGING=$("$AAPT2" dump badging release-assets/app-debug.apk 2>/dev/null || true)
+            PARSED_ID=$(echo "$BADGING" | sed -n "s/.*package: name='\([^']*\)'.*/\1/p" | head -n 1)
+            PARSED_VNAME=$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)
+            PARSED_VCODE=$(echo "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" | head -n 1)
+            PARSED_LABEL=$(echo "$BADGING" | sed -n "s/^application-label:'\([^']*\)'.*/\1/p" | head -n 1)
+            [ -n "$PARSED_ID" ] && APP_ID="$PARSED_ID"
+            [ -n "$PARSED_VNAME" ] && VERSION_NAME="$PARSED_VNAME"
+            [ -n "$PARSED_VCODE" ] && VERSION_CODE="$PARSED_VCODE"
+            [ -n "$PARSED_LABEL" ] && APP_LABEL="$PARSED_LABEL"
+          fi
+
+          DIRECT_URL="https://github.com/${{ github.repository }}/releases/latest/download/app-debug.apk"
+          TAG_URL="https://github.com/${{ github.repository }}/releases/download/latest/app-debug.apk"
+
+          {
+            echo "apk_path=release-assets/app-debug.apk"
+            echo "apk_bytes=$APK_BYTES"
+            echo "apk_human=$APK_HUMAN"
+            echo "apk_sha256=$APK_SHA256"
+            echo "app_label=$APP_LABEL"
+            echo "app_id=$APP_ID"
+            echo "version_name=$VERSION_NAME"
+            echo "version_code=$VERSION_CODE"
+            echo "direct_url=$DIRECT_URL"
+            echo "tag_url=$TAG_URL"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## APK Build Complete: $APP_LABEL"
+            echo "- **Application ID:** \`$APP_ID\`"
+            echo "- **Version:** \`$VERSION_NAME ($VERSION_CODE)\`"
+            echo "- **APK Size:** \`$APK_HUMAN\` (\`$APK_BYTES\` bytes)"
+            echo "- **SHA-256:** \`$APK_SHA256\`"
+            echo "- **Permanent Direct Download URL:** $DIRECT_URL"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: release-assets/app-debug.apk
+          if-no-files-found: error
+
+      - name: Update Latest Release Tag
+        if: github.ref != 'refs/tags/latest'
+        continue-on-error: true
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f latest "${{ github.sha }}"
+          git push -f origin latest
+
+      - name: Publish Permanent GitHub Release APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "${{ steps.apk_meta.outputs.app_label }} — Debug APK (Latest)"
+          prerelease: false
+          make_latest: true
+          files: |
+            release-assets/app-debug.apk
+          body: |
+            Automated genuine Android Debug APK build from commit `${{ github.sha }}`.
+
+            ### App Details
+            - **App Name:** ${{ steps.apk_meta.outputs.app_label }}
+            - **Application ID:** `${{ steps.apk_meta.outputs.app_id }}`
+            - **Version:** `${{ steps.apk_meta.outputs.version_name }}` (`versionCode ${{ steps.apk_meta.outputs.version_code }}`)
+            - **APK Size:** `${{ steps.apk_meta.outputs.apk_human }}` (`${{ steps.apk_meta.outputs.apk_bytes }}` bytes)
+            - **SHA-256:** `${{ steps.apk_meta.outputs.apk_sha256 }}`
+
+            ### Permanent Direct APK Download URLs
+            - **Latest Direct Download:** ${{ steps.apk_meta.outputs.direct_url }}
+            - **Tagged Direct Download:** ${{ steps.apk_meta.outputs.tag_url }}
