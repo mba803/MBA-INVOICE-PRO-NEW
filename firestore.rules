@@ -1,0 +1,555 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function hasVerifiedEmail() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string;
+    }
+
+    function authEmailLower() {
+      return request.auth.token.email.lower();
+    }
+
+    function isValidTimestampsCreate(data) {
+      return data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidTimestampsUpdate() {
+      return incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+    }
+
+    function hasValidMembershipArrays(data, workspaceId) {
+      return data.workspaceId == workspaceId &&
+        data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 4 &&
+        data.memberUids[0] is string &&
+        data.memberEmails is list && data.memberEmails.size() <= 4 &&
+        (data.memberEmails.size() == 0 || data.memberEmails[0] is string);
+    }
+
+    function canListSubcollection(workspaceId) {
+      return isSignedIn() && (
+        request.auth.uid == workspaceId ||
+        request.auth.uid in existing().memberUids ||
+        (hasVerifiedEmail() && authEmailLower() in existing().memberEmails)
+      );
+    }
+
+    function isWorkspaceMemberDoc(workspaceId) {
+      let ws = get(/databases/$(database)/documents/workspaces/$(workspaceId)).data;
+      return request.auth.uid == workspaceId ||
+        request.auth.uid == ws.ownerUid ||
+        request.auth.uid in ws.memberUids ||
+        (hasVerifiedEmail() && authEmailLower() in ws.workerEmails);
+    }
+
+    function isWorkspaceAdminDoc(workspaceId) {
+      let ws = get(/databases/$(database)/documents/workspaces/$(workspaceId)).data;
+      return request.auth.uid == workspaceId || request.auth.uid == ws.ownerUid;
+    }
+
+    function isValidWorkspace(data) {
+      return data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.ownerEmail is string && data.ownerEmail.size() <= 160 &&
+        data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 120 &&
+        data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 4 &&
+        data.memberUids[0] is string &&
+        data.workerEmails is list && data.workerEmails.size() <= 3 &&
+        (data.workerEmails.size() == 0 || data.workerEmails[0] is string);
+    }
+
+    function isValidDevice(data, workspaceId) {
+      return hasValidMembershipArrays(data, workspaceId) &&
+        data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 80 &&
+        data.model is string && data.model.size() <= 80 &&
+        data.userUid is string && data.userUid.size() >= 1 && data.userUid.size() <= 128 &&
+        data.userEmail is string && data.userEmail.size() <= 160 &&
+        data.role in ['ADMIN', 'WORKER'] &&
+        data.lastSyncMillis is number &&
+        data.active is bool;
+    }
+
+    function isValidWorker(data, workspaceId) {
+      return hasValidMembershipArrays(data, workspaceId) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() <= 80 &&
+        data.uid is string && data.uid.size() <= 128 &&
+        data.role in ['ADMIN', 'WORKER'] &&
+        data.canCreateInvoice is bool &&
+        data.canEditInvoice is bool &&
+        data.canDeleteInvoice is bool &&
+        data.canCreatePurchase is bool &&
+        data.canEditPurchase is bool &&
+        data.canAddPayment is bool &&
+        data.canManageProducts is bool &&
+        data.canViewReports is bool &&
+        data.active is bool;
+    }
+
+    function isValidParty(data, workspaceId) {
+      return hasValidMembershipArrays(data, workspaceId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.phone is string && data.phone.size() <= 40 &&
+        data.address is string && data.address.size() <= 240 &&
+        data.openingBalance is number &&
+        data.currentBalance is number &&
+        data.active is bool &&
+        data.notes is string && data.notes.size() <= 500 &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.version is int && data.version >= 1 &&
+        data.deleted is bool;
+    }
+
+    function isValidProduct(data, workspaceId) {
+      return hasValidMembershipArrays(data, workspaceId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.code is string && data.code.size() <= 64 &&
+        data.category is string && data.category.size() <= 60 &&
+        data.imageUri is string && data.imageUri.size() <= 500 &&
+        data.saleRate is number && data.saleRate >= 0 &&
+        data.purchaseRate is number && data.purchaseRate >= 0 &&
+        data.stockQty is number &&
+        data.minStockQty is number &&
+        data.variantType in ['NONE', 'SIZE', 'ML', 'BULK_QTY', 'COLOR', 'NUMBER'] &&
+        data.variants is list && data.variants.size() <= 50 &&
+        data.active is bool &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.version is int && data.version >= 1 &&
+        data.deleted is bool;
+    }
+
+    function isValidTransaction(data, workspaceId) {
+      return hasValidMembershipArrays(data, workspaceId) &&
+        data.docType in ['INVOICE', 'ESTIMATE', 'PURCHASE'] &&
+        data.docNumber is string && data.docNumber.size() >= 1 && data.docNumber.size() <= 40 &&
+        data.dateMillis is number &&
+        data.dueDateMillis is number &&
+        data.partyId is string && data.partyId.size() <= 128 &&
+        data.partyName is string && data.partyName.size() <= 120 &&
+        data.partyPhone is string && data.partyPhone.size() <= 40 &&
+        data.partyAddress is string && data.partyAddress.size() <= 240 &&
+        data.items is list && data.items.size() <= 200 &&
+        data.subtotal is number &&
+        data.discountType in ['FIXED', 'PERCENT'] &&
+        data.discountValue is number &&
+        data.discountAmount is number &&
+        data.taxPercent is number &&
+        data.taxAmount is number &&
+        data.shippingCharge is number &&
+        data.includePreviousBalance is bool &&
+        data.previousBalance is number &&
+        data.grandTotal is number &&
+        data.netPayable is number &&
+        data.paidAmount is number &&
+        data.remainingBalance is number &&
+        data.status in ['PAID', 'PARTIAL', 'PENDING', 'RECEIVED', 'RETURNED'] &&
+        data.headNote is string && data.headNote.size() <= 500 &&
+        data.footNote is string && data.footNote.size() <= 500 &&
+        data.templateId is string && data.templateId.size() <= 64 &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.createdByName is string && data.createdByName.size() <= 80 &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.version is int && data.version >= 1 &&
+        data.deleted is bool;
+    }
+
+    function isValidPayment(data, workspaceId) {
+      return hasValidMembershipArrays(data, workspaceId) &&
+        data.partyType in ['CUSTOMER', 'VENDOR'] &&
+        data.partyId is string && data.partyId.size() >= 1 && data.partyId.size() <= 128 &&
+        data.partyName is string && data.partyName.size() <= 120 &&
+        data.transactionId is string && data.transactionId.size() <= 128 &&
+        data.transactionNumber is string && data.transactionNumber.size() <= 40 &&
+        data.allocations is list && data.allocations.size() <= 50 &&
+        data.accountName is string && data.accountName.size() >= 1 && data.accountName.size() <= 60 &&
+        data.paymentType in ['PAYMENT', 'ADVANCE', 'REFUND'] &&
+        data.amount is number && data.amount >= 0 &&
+        data.dateMillis is number &&
+        data.notes is string && data.notes.size() <= 500 &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.createdByName is string && data.createdByName.size() <= 80 &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.version is int && data.version >= 1 &&
+        data.deleted is bool;
+    }
+
+    function isValidReturn(data, workspaceId) {
+      return hasValidMembershipArrays(data, workspaceId) &&
+        data.returnType in ['SALE_RETURN', 'PURCHASE_RETURN'] &&
+        data.returnNumber is string && data.returnNumber.size() >= 1 && data.returnNumber.size() <= 40 &&
+        data.originalTxId is string && data.originalTxId.size() >= 1 && data.originalTxId.size() <= 128 &&
+        data.originalDocNumber is string && data.originalDocNumber.size() <= 40 &&
+        data.partyId is string && data.partyId.size() >= 1 && data.partyId.size() <= 128 &&
+        data.partyName is string && data.partyName.size() <= 120 &&
+        data.dateMillis is number &&
+        data.items is list && data.items.size() <= 200 &&
+        data.totalAmount is number && data.totalAmount >= 0 &&
+        data.settlementMode in ['BALANCE_ADJUST', 'CASH_REFUND'] &&
+        data.accountName is string && data.accountName.size() <= 60 &&
+        data.notes is string && data.notes.size() <= 500 &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.version is int && data.version >= 1 &&
+        data.deleted is bool;
+    }
+
+    function isValidExpense(data, workspaceId) {
+      return hasValidMembershipArrays(data, workspaceId) &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+        data.dateMillis is number &&
+        data.amount is number && data.amount >= 0 &&
+        data.accountName is string && data.accountName.size() >= 1 && data.accountName.size() <= 60 &&
+        data.description is string && data.description.size() <= 500 &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.version is int && data.version >= 1 &&
+        data.deleted is bool;
+    }
+
+    function isValidSummaryState(data, workspaceId) {
+      return hasValidMembershipArrays(data, workspaceId) &&
+        data.summaryKey is string && data.summaryKey.size() >= 1 && data.summaryKey.size() <= 120 &&
+        data.hiddenKeys is list && data.hiddenKeys.size() <= 500 &&
+        data.highlights is map &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.version is int && data.version >= 1;
+    }
+
+    function isValidActivityLog(data, workspaceId) {
+      return hasValidMembershipArrays(data, workspaceId) &&
+        data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+        data.actorName is string && data.actorName.size() <= 80 &&
+        data.actionType is string && data.actionType.size() >= 1 && data.actionType.size() <= 40 &&
+        data.entityType is string && data.entityType.size() >= 1 && data.entityType.size() <= 40 &&
+        data.entityId is string && data.entityId.size() <= 128 &&
+        data.summary is string && data.summary.size() <= 300 &&
+        data.timestampMillis is number;
+    }
+
+    function isValidBackup(data, workspaceId) {
+      return hasValidMembershipArrays(data, workspaceId) &&
+        data.backupLabel is string && data.backupLabel.size() >= 1 && data.backupLabel.size() <= 120 &&
+        data.recordCount is int && data.recordCount >= 0 &&
+        data.status is string && data.status.size() >= 1 && data.status.size() <= 40 &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.timestampMillis is number;
+    }
+
+    function isValidSettings(data, workspaceId) {
+      return hasValidMembershipArrays(data, workspaceId) &&
+        data.businessName is string && data.businessName.size() <= 120 &&
+        data.businessPhone is string && data.businessPhone.size() <= 40 &&
+        data.businessAddress is string && data.businessAddress.size() <= 240 &&
+        data.currencySymbol is string && data.currencySymbol.size() <= 10 &&
+        data.invoicePrefix is string && data.invoicePrefix.size() <= 16 &&
+        data.purchasePrefix is string && data.purchasePrefix.size() <= 16 &&
+        data.estimatePrefix is string && data.estimatePrefix.size() <= 16 &&
+        data.nextInvoiceSeq is int && data.nextInvoiceSeq >= 1 &&
+        data.nextPurchaseSeq is int && data.nextPurchaseSeq >= 1 &&
+        data.nextEstimateSeq is int && data.nextEstimateSeq >= 1 &&
+        data.stockManagementEnabled is bool &&
+        data.negativeStockAllowed is bool &&
+        data.paymentAccounts is list && data.paymentAccounts.size() <= 30 &&
+        data.customTemplates is list && data.customTemplates.size() <= 20 &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.version is int && data.version >= 1;
+    }
+
+    // --- WORKSPACE ROOT ---
+    match /workspaces/{workspaceId} {
+      allow get: if isSignedIn() && isValidId(workspaceId) && (
+        request.auth.uid == workspaceId ||
+        request.auth.uid == existing().ownerUid ||
+        request.auth.uid in existing().memberUids ||
+        (hasVerifiedEmail() && authEmailLower() in existing().workerEmails)
+      );
+
+      allow list: if isSignedIn() && (
+        request.auth.uid in existing().memberUids ||
+        (hasVerifiedEmail() && authEmailLower() in existing().workerEmails)
+      );
+
+      allow create: if isSignedIn() && isValidId(workspaceId) &&
+        workspaceId == request.auth.uid &&
+        incoming().ownerUid == request.auth.uid &&
+        request.auth.uid in incoming().memberUids &&
+        incoming().keys().hasAll(['ownerUid', 'ownerEmail', 'businessName', 'memberUids', 'workerEmails', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['ownerUid', 'ownerEmail', 'businessName', 'memberUids', 'workerEmails', 'createdAt', 'updatedAt']) &&
+        isValidTimestampsCreate(incoming()) &&
+        isValidWorkspace(incoming());
+
+      allow update: if isSignedIn() && isValidId(workspaceId) &&
+        isValidWorkspace(incoming()) &&
+        isValidTimestampsUpdate() &&
+        incoming().ownerUid == existing().ownerUid &&
+        (
+          (
+            request.auth.uid == existing().ownerUid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'memberUids', 'workerEmails', 'ownerEmail', 'updatedAt'])
+          ) ||
+          (
+            // Invited worker claiming their membership slot (only adding own uid to memberUids)
+            hasVerifiedEmail() &&
+            authEmailLower() in existing().workerEmails &&
+            request.auth.uid in incoming().memberUids &&
+            incoming().memberUids.hasAll(existing().memberUids) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(workspaceId) && request.auth.uid == existing().ownerUid;
+
+      // --- DEVICES ---
+      match /devices/{deviceId} {
+        allow get: if isSignedIn() && isValidId(deviceId) && isWorkspaceMemberDoc(workspaceId);
+        allow list: if canListSubcollection(workspaceId);
+        allow create: if isSignedIn() && isValidId(deviceId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          incoming().userUid == request.auth.uid &&
+          isValidTimestampsCreate(incoming()) &&
+          isValidDevice(incoming(), workspaceId);
+        allow update: if isSignedIn() && isValidId(deviceId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          (request.auth.uid == existing().userUid || isWorkspaceAdminDoc(workspaceId)) &&
+          isValidTimestampsUpdate() &&
+          isValidDevice(incoming(), workspaceId);
+        allow delete: if isSignedIn() && isValidId(deviceId) && isWorkspaceAdminDoc(workspaceId);
+      }
+
+      // --- WORKERS ---
+      match /workers/{workerId} {
+        allow get: if isSignedIn() && isValidId(workerId) && isWorkspaceMemberDoc(workspaceId);
+        allow list: if canListSubcollection(workspaceId);
+        allow create: if isSignedIn() && isValidId(workerId) &&
+          isWorkspaceAdminDoc(workspaceId) &&
+          isValidTimestampsCreate(incoming()) &&
+          isValidWorker(incoming(), workspaceId);
+        allow update: if isSignedIn() && isValidId(workerId) &&
+          isValidTimestampsUpdate() &&
+          isValidWorker(incoming(), workspaceId) &&
+          (
+            isWorkspaceAdminDoc(workspaceId) ||
+            (
+              hasVerifiedEmail() &&
+              authEmailLower() == existing().email.lower() &&
+              incoming().uid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'displayName', 'memberUids', 'updatedAt'])
+            )
+          );
+        allow delete: if isSignedIn() && isValidId(workerId) && isWorkspaceAdminDoc(workspaceId);
+      }
+
+      // --- CUSTOMERS ---
+      match /customers/{customerId} {
+        allow get: if isSignedIn() && isValidId(customerId) && isWorkspaceMemberDoc(workspaceId);
+        allow list: if canListSubcollection(workspaceId);
+        allow create: if isSignedIn() && isValidId(customerId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          incoming().updatedByUid == request.auth.uid &&
+          isValidTimestampsCreate(incoming()) &&
+          isValidParty(incoming(), workspaceId);
+        allow update: if isSignedIn() && isValidId(customerId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          incoming().updatedByUid == request.auth.uid &&
+          isValidTimestampsUpdate() &&
+          isValidParty(incoming(), workspaceId);
+        allow delete: if isSignedIn() && isValidId(customerId) && isWorkspaceAdminDoc(workspaceId);
+      }
+
+      // --- VENDORS ---
+      match /vendors/{vendorId} {
+        allow get: if isSignedIn() && isValidId(vendorId) && isWorkspaceMemberDoc(workspaceId);
+        allow list: if canListSubcollection(workspaceId);
+        allow create: if isSignedIn() && isValidId(vendorId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          incoming().updatedByUid == request.auth.uid &&
+          isValidTimestampsCreate(incoming()) &&
+          isValidParty(incoming(), workspaceId);
+        allow update: if isSignedIn() && isValidId(vendorId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          incoming().updatedByUid == request.auth.uid &&
+          isValidTimestampsUpdate() &&
+          isValidParty(incoming(), workspaceId);
+        allow delete: if isSignedIn() && isValidId(vendorId) && isWorkspaceAdminDoc(workspaceId);
+      }
+
+      // --- PRODUCTS ---
+      match /products/{productId} {
+        allow get: if isSignedIn() && isValidId(productId) && isWorkspaceMemberDoc(workspaceId);
+        allow list: if canListSubcollection(workspaceId);
+        allow create: if isSignedIn() && isValidId(productId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          incoming().updatedByUid == request.auth.uid &&
+          isValidTimestampsCreate(incoming()) &&
+          isValidProduct(incoming(), workspaceId);
+        allow update: if isSignedIn() && isValidId(productId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          incoming().updatedByUid == request.auth.uid &&
+          isValidTimestampsUpdate() &&
+          isValidProduct(incoming(), workspaceId);
+        allow delete: if isSignedIn() && isValidId(productId) && isWorkspaceAdminDoc(workspaceId);
+      }
+
+      // --- TRANSACTIONS (INVOICES, ESTIMATES, PURCHASES) ---
+      match /transactions/{txId} {
+        allow get: if isSignedIn() && isValidId(txId) && isWorkspaceMemberDoc(workspaceId);
+        allow list: if canListSubcollection(workspaceId);
+        allow create: if isSignedIn() && isValidId(txId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().updatedByUid == request.auth.uid &&
+          isValidTimestampsCreate(incoming()) &&
+          isValidTransaction(incoming(), workspaceId);
+        allow update: if isSignedIn() && isValidId(txId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().updatedByUid == request.auth.uid &&
+          isValidTimestampsUpdate() &&
+          isValidTransaction(incoming(), workspaceId);
+        allow delete: if isSignedIn() && isValidId(txId) && isWorkspaceAdminDoc(workspaceId);
+      }
+
+      // --- PAYMENTS ---
+      match /payments/{paymentId} {
+        allow get: if isSignedIn() && isValidId(paymentId) && isWorkspaceMemberDoc(workspaceId);
+        allow list: if canListSubcollection(workspaceId);
+        allow create: if isSignedIn() && isValidId(paymentId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().updatedByUid == request.auth.uid &&
+          isValidTimestampsCreate(incoming()) &&
+          isValidPayment(incoming(), workspaceId);
+        allow update: if isSignedIn() && isValidId(paymentId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().updatedByUid == request.auth.uid &&
+          isValidTimestampsUpdate() &&
+          isValidPayment(incoming(), workspaceId);
+        allow delete: if isSignedIn() && isValidId(paymentId) && isWorkspaceAdminDoc(workspaceId);
+      }
+
+      // --- RETURNS ---
+      match /returns/{returnId} {
+        allow get: if isSignedIn() && isValidId(returnId) && isWorkspaceMemberDoc(workspaceId);
+        allow list: if canListSubcollection(workspaceId);
+        allow create: if isSignedIn() && isValidId(returnId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().updatedByUid == request.auth.uid &&
+          isValidTimestampsCreate(incoming()) &&
+          isValidReturn(incoming(), workspaceId);
+        allow update: if isSignedIn() && isValidId(returnId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().updatedByUid == request.auth.uid &&
+          isValidTimestampsUpdate() &&
+          isValidReturn(incoming(), workspaceId);
+        allow delete: if isSignedIn() && isValidId(returnId) && isWorkspaceAdminDoc(workspaceId);
+      }
+
+      // --- EXPENSES ---
+      match /expenses/{expenseId} {
+        allow get: if isSignedIn() && isValidId(expenseId) && isWorkspaceMemberDoc(workspaceId);
+        allow list: if canListSubcollection(workspaceId);
+        allow create: if isSignedIn() && isValidId(expenseId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().updatedByUid == request.auth.uid &&
+          isValidTimestampsCreate(incoming()) &&
+          isValidExpense(incoming(), workspaceId);
+        allow update: if isSignedIn() && isValidId(expenseId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().updatedByUid == request.auth.uid &&
+          isValidTimestampsUpdate() &&
+          isValidExpense(incoming(), workspaceId);
+        allow delete: if isSignedIn() && isValidId(expenseId) && isWorkspaceAdminDoc(workspaceId);
+      }
+
+      // --- SUMMARY STATES ---
+      match /summaryStates/{summaryId} {
+        allow get: if isSignedIn() && isValidId(summaryId) && isWorkspaceMemberDoc(workspaceId);
+        allow list: if canListSubcollection(workspaceId);
+        allow create: if isSignedIn() && isValidId(summaryId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          incoming().updatedByUid == request.auth.uid &&
+          isValidTimestampsCreate(incoming()) &&
+          isValidSummaryState(incoming(), workspaceId);
+        allow update: if isSignedIn() && isValidId(summaryId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          incoming().updatedByUid == request.auth.uid &&
+          isValidTimestampsUpdate() &&
+          isValidSummaryState(incoming(), workspaceId);
+        allow delete: if isSignedIn() && isValidId(summaryId) && isWorkspaceAdminDoc(workspaceId);
+      }
+
+      // --- ACTIVITY LOGS ---
+      match /activityLogs/{logId} {
+        allow get: if isSignedIn() && isValidId(logId) && isWorkspaceMemberDoc(workspaceId);
+        allow list: if canListSubcollection(workspaceId);
+        allow create: if isSignedIn() && isValidId(logId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          incoming().actorUid == request.auth.uid &&
+          isValidTimestampsCreate(incoming()) &&
+          isValidActivityLog(incoming(), workspaceId);
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(logId) && isWorkspaceAdminDoc(workspaceId);
+      }
+
+      // --- BACKUPS ---
+      match /backups/{backupId} {
+        allow get: if isSignedIn() && isValidId(backupId) && isWorkspaceMemberDoc(workspaceId);
+        allow list: if canListSubcollection(workspaceId);
+        allow create: if isSignedIn() && isValidId(backupId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          incoming().createdByUid == request.auth.uid &&
+          isValidTimestampsCreate(incoming()) &&
+          isValidBackup(incoming(), workspaceId);
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(backupId) && isWorkspaceAdminDoc(workspaceId);
+      }
+
+      // --- SETTINGS ---
+      match /settings/{settingId} {
+        allow get: if isSignedIn() && isValidId(settingId) && isWorkspaceMemberDoc(workspaceId);
+        allow list: if canListSubcollection(workspaceId);
+        allow create: if isSignedIn() && isValidId(settingId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          incoming().updatedByUid == request.auth.uid &&
+          isValidTimestampsCreate(incoming()) &&
+          isValidSettings(incoming(), workspaceId);
+        allow update: if isSignedIn() && isValidId(settingId) &&
+          isWorkspaceMemberDoc(workspaceId) &&
+          incoming().updatedByUid == request.auth.uid &&
+          isValidTimestampsUpdate() &&
+          isValidSettings(incoming(), workspaceId);
+        allow delete: if isSignedIn() && isValidId(settingId) && isWorkspaceAdminDoc(workspaceId);
+      }
+    }
+  }
+}

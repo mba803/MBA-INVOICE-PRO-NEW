@@ -1,0 +1,6 @@
+{
+  "name": "MBA Invoice Pro",
+  "description": "Offline-first multi-device invoicing, purchase billing, ledger accounting, inventory, reporting, and A4/A5 PDF printing app.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
