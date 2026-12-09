@@ -180,4 +180,4 @@ jobs:
 
             ### Permanent Direct APK Download URLs
             - **Latest Direct Download:** ${{ steps.apk_meta.outputs.direct_url }}
-            - **Tagged Direct up  Download:** ${{ steps.apk_meta.outputs.tag_url }}
+            - **Tagged Direct  Download:** ${{ steps.apk_meta.outputs.tag_url }}
